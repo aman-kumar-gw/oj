@@ -3641,9 +3641,13 @@ function mixRunnerGraphs(graph, environments) {
     if (!id) return;
     for (const env of runners) {
       const node = env.moduleGraph.getModuleById(id);
-      if (node) env.moduleGraph.invalidateModule(node);
-      const evaluated = env.runner.evaluatedModules?.getModuleById(id);
-      if (evaluated) env.runner.evaluatedModules.invalidateModule(evaluated);
+      if (!node) continue;
+      const seen = new Set();
+      env.moduleGraph.invalidateModule(node, seen);
+      for (const invalidated of seen) {
+        const evaluated = invalidated.id != null && env.runner.evaluatedModules?.getModuleById(invalidated.id);
+        if (evaluated) env.runner.evaluatedModules.invalidateModule(evaluated);
+      }
     }
   };
 }
@@ -7592,6 +7596,14 @@ async function handleHotUpdate(c, file, timestamp, type, modulesJson) {
     modules = modulesJson ? JSON.parse(modulesJson) : [];
   } catch {
     modules = [];
+  }
+  // Vite hands handleHotUpdate the mixed graph's modules for the file: the
+  // runner-backed environments' nodes are among them.
+  for (const env of Object.values(devServer?.environments ?? {})) {
+    if (!env || env.__ojStub || !env.runner || !env.moduleGraph) continue;
+    for (const node of env.moduleGraph.getModulesByFile(file) ?? []) {
+      if (node.id != null && !modules.some((m) => m && m.id === node.id)) modules.push(node);
+    }
   }
   // Vite's HmrContext / HotUpdateOptions both carry `server`; the ubiquitous
   // `handleHotUpdate({ file, server }) { server.ws.send(...) }` idiom needs it.

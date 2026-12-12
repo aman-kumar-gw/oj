@@ -1573,6 +1573,10 @@ fn handle_batch(
     }
     let (state, paths, created) = (Arc::clone(state), paths.to_vec(), created.clone());
     state.rt.clone().spawn(async move {
+        // Vite's own watcher handler (graph invalidation and hotUpdate of the
+        // runner-backed environments) is registered before any plugin's, so
+        // it starts first.
+        crate::hmr::invalidate_runner_environments(&state, &paths, &created).await;
         // The watcher's listeners hear the change first (a plugin reloading
         // its tsconfig projects), then the page reloads for a tsconfig.
         crate::hmr::run_watcher_events(&state, &paths, &created).await;
@@ -1582,7 +1586,6 @@ fn handle_batch(
                 .send(full_reload_frame("tsconfig change", None, None));
         }
         run_watch_change(&state, &paths, &created).await;
-        crate::hmr::invalidate_runner_environments(&state, &paths, &created).await;
         invalidate_changed(&state, &paths);
         if !dispatch {
             return;
