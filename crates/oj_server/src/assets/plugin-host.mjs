@@ -3618,6 +3618,36 @@ function createModuleGraph(c = main) {
 }
 const moduleGraph = createModuleGraph();
 
+// Vite's server.moduleGraph is the mixed graph over the environments' own
+// (mixedModuleGraph.ts): with runner-backed environments their nodes are in
+// it too, and invalidating one reaches the environment's graph and its module
+// runner's evaluated copy, as Astro's astro:hmr-reload invalidates both (a
+// page module Astro evaluates again to run its getStaticPaths again).
+function mixRunnerGraphs(graph, environments) {
+  const runners = Object.values(environments).filter((e) => e && !e.__ojStub && e.moduleGraph && e.runner);
+  if (!runners.length) return;
+  const own = graph.idToModuleMap;
+  Object.defineProperty(graph, "idToModuleMap", {
+    get() {
+      const mixed = new Map(own);
+      for (const env of runners) for (const [id, node] of env.moduleGraph.idToModuleMap) if (!mixed.has(id)) mixed.set(id, node);
+      return mixed;
+    },
+  });
+  const invalidateOwn = graph.invalidateModule;
+  graph.invalidateModule = (mod, ...rest) => {
+    invalidateOwn.call(graph, mod, ...rest);
+    const id = mod && mod.id;
+    if (!id) return;
+    for (const env of runners) {
+      const node = env.moduleGraph.getModuleById(id);
+      if (node) env.moduleGraph.invalidateModule(node);
+      const evaluated = env.runner.evaluatedModules?.getModuleById(id);
+      if (evaluated) env.runner.evaluatedModules.invalidateModule(evaluated);
+    }
+  };
+}
+
 const wsListeners = new Map();
 function ojWsSend(event, data) {
   ctl({ ojWs: { event, data: data ?? null } });
@@ -3912,7 +3942,30 @@ async function buildEnvironments(server) {
     }),
   );
   deferBootRegistrations(environments);
+  await startViteInternalPlugins(environments.client);
   return environments;
+}
+
+// Vite's dev server runs buildStart on the client environment only
+// (EnvironmentPluginContainer.buildStart), and its own plugins keep what they
+// set up there in per-config state the other environments read: vite:css
+// fills the cssModulesCache an ssr transform looks up. oj serves the client
+// natively and starts the app's plugins in its own containers, so the real
+// client environment never starts: run Vite's own plugins' buildStart on it
+// once (the app's plugins are already started).
+async function startViteInternalPlugins(client) {
+  const container = client && client.pluginContainer;
+  if (!container || typeof container._getPluginContext !== "function") return;
+  const app = new Set(allPlugins);
+  for (const p of client.plugins ?? []) {
+    if (app.has(p) || !p.name?.startsWith("vite:") || !p.buildStart) continue;
+    const hook = typeof p.buildStart === "function" ? p.buildStart : p.buildStart.handler;
+    try {
+      await hook.call(container._getPluginContext(p), container.options ?? {});
+    } catch (e) {
+      process.stderr.write(`${OJ} plugin host: buildStart(${p.name}) on the client environment failed: ${(e && e.message) || e}\n`);
+    }
+  }
 }
 
 // The deps a server environment's optimizer is handed while the server sets
@@ -5899,6 +5952,7 @@ async function setupConfigureServer() {
       if (built && Object.keys(built).length > 0) {
         server.environments = built;
         runnerEnvironmentsBuilt = true;
+        mixRunnerGraphs(moduleGraph, built);
         if (initial.ojNativeImportProtection === true) {
           process.stderr.write(
             `${OJ} warning: a custom dev environment came up that config extraction did not report; Start's import protection does not check its imports\n`,

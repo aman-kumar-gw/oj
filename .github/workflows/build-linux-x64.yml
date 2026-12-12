@@ -1,0 +1,36 @@
+name: build linux x64
+
+# Fork-only: the release build of `oj` for x86_64-unknown-linux-gnu (release.yml's
+# oj-binaries job for that target), kept as an artifact.
+on:
+  push:
+    branches: [aman/astro-preview]
+
+jobs:
+  oj-linux-x64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: add swap
+        run: |
+          sudo swapoff -a
+          sudo rm -f /swapfile /mnt/swapfile
+          sudo fallocate -l 24G /swap-oj
+          sudo chmod 600 /swap-oj
+          sudo mkswap /swap-oj
+          sudo swapon /swap-oj
+      - name: install build tools
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev cmake pkg-config
+      - name: build
+        env:
+          LCMS2_STATIC: "1"
+        run: |
+          cargo build --release --locked -p oj
+          ./target/release/oj --version
+          tar -czf oj-x86_64-unknown-linux-gnu.tar.gz -C target/release oj
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oj-x86_64-unknown-linux-gnu
+          path: oj-x86_64-unknown-linux-gnu.tar.gz
+          retention-days: 7

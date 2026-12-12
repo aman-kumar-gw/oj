@@ -196,6 +196,14 @@ impl ModuleLoader for EngineModuleLoader {
                         specifier.scheme()
                     )));
                 }
+                if let Some(code) = strip_app_types(&specifier, &requested)? {
+                    return Ok(ModuleSource::new(
+                        ModuleType::JavaScript,
+                        ModuleSourceCode::String(code.into()),
+                        &specifier,
+                        None,
+                    ));
+                }
                 let requested_dr = as_deno_resolver_requested_module_type(&requested);
                 let loaded = loader
                     .load(
@@ -323,6 +331,62 @@ impl NodeRequireLoader for EngineRequireLoader {
         self.cjs_tracker
             .is_maybe_cjs_from_require(specifier, MediaType::from_specifier(specifier))
     }
+}
+
+/// A TypeScript module outside node_modules loads with its types stripped, as
+/// Node (24) and Bun load one; deno_resolver's npm loader refuses every
+/// TypeScript file, so a config importing a local `.ts` file could not load.
+fn strip_app_types(
+    specifier: &ModuleSpecifier,
+    requested: &RequestedModuleType,
+) -> Result<Option<String>, JsErrorBox> {
+    use oxc_allocator::Allocator;
+    use oxc_codegen::Codegen;
+    use oxc_parser::Parser;
+    use oxc_semantic::SemanticBuilder;
+    use oxc_span::SourceType;
+    use oxc_transformer::{TransformOptions, Transformer};
+
+    if !matches!(requested, RequestedModuleType::None)
+        || !matches!(
+            MediaType::from_specifier(specifier),
+            MediaType::TypeScript | MediaType::Mts
+        )
+        || specifier
+            .path()
+            .to_ascii_lowercase()
+            .contains("/node_modules/")
+    {
+        return Ok(None);
+    }
+    let path = deno_path_util::url_to_file_path(specifier)
+        .map_err(|e| JsErrorBox::generic(e.to_string()))?;
+    let source = std::fs::read_to_string(&path)
+        .map_err(|e| JsErrorBox::generic(format!("{}: {e}", path.display())))?;
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(&path).unwrap_or_else(|_| SourceType::ts());
+    let parsed = Parser::new(&allocator, &source, source_type).parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(JsErrorBox::new(
+            "SyntaxError",
+            format!("{}: {error}", path.display()),
+        ));
+    }
+    let mut program = parsed.program;
+    let scoping = SemanticBuilder::new()
+        .with_enum_eval(true)
+        .build(&program)
+        .semantic
+        .into_scoping();
+    let ret = Transformer::new(&allocator, &path, &TransformOptions::default())
+        .build_with_scoping(scoping, &mut program);
+    if let Some(error) = ret.diagnostics.first() {
+        return Err(JsErrorBox::new(
+            "SyntaxError",
+            format!("{}: {error}", path.display()),
+        ));
+    }
+    Ok(Some(Codegen::new().build(&program).code))
 }
 
 // The three helpers below mirror deno_lib's loader glue (MIT licensed), which

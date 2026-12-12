@@ -33,6 +33,12 @@ sys_traits = "0.1"
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+oxc_allocator.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+oxc_semantic.workspace = true
+oxc_transformer.workspace = true
+oxc_codegen.workspace = true
 
 [build-dependencies]
 # Resolver v2 unifies build-dependency features separately from normal

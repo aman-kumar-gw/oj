@@ -1571,6 +1571,31 @@ pub(crate) async fn run_watcher_events(
     }
 }
 
+/// The runner-backed (real Vite) environments' graph invalidation and
+/// hotUpdate for a settled batch, ahead of the page's reload: their graphs
+/// and module runners otherwise keep serving what the edit changed (an Astro
+/// page rendered in its ssr environment).
+pub(crate) async fn invalidate_runner_environments(
+    state: &ServerState,
+    paths: &[PathBuf],
+    created: &std::collections::HashSet<PathBuf>,
+) {
+    if !state.plugin_serve.runner_environments() {
+        return;
+    }
+    let Some(port) = state.plugin_serve.mw_port() else {
+        return;
+    };
+    let changes: Vec<(String, &'static str)> = paths
+        .iter()
+        .filter(|path| gate_relevant(path) && !path.components().any(|c| c.as_os_str() == ".git"))
+        .map(|path| (path.display().to_string(), watcher_event_type(path, created)))
+        .collect();
+    if !changes.is_empty() {
+        crate::plugin_mw::notify_plugin_mw_invalidate(port, &changes).await;
+    }
+}
+
 /// chokidar's event for a settled change: `unlink` when gone, `add` when it
 /// appeared in the batch, else `change` (as `create` / `delete` / `update`).
 fn watcher_event_type(path: &Path, created: &std::collections::HashSet<PathBuf>) -> &'static str {

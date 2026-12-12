@@ -486,6 +486,16 @@ async fn serve_file(
             None => url.clone(),
         };
         if plugin_claims(state, file, &id) {
+            // A stylesheet a plugin loads from a module that is not one
+            // (`a.astro?astro&type=style&index=0&lang.css`): Vite takes the
+            // id for css by its ending (isCSSRequest).
+            if Path::new(&id)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_style_ext)
+            {
+                return vary_on_fetch_dest(serve_plugin_style(state, file, &id).await);
+            }
             return vary_on_fetch_dest(
                 serve_compiled(state, file, &url, query.as_deref(), headers).await,
             );
@@ -496,6 +506,21 @@ async fn serve_file(
         return vary_on_fetch_dest(serve_bare_asset(state, headers, file, ext, query).await);
     }
     serve_raw_file(state, headers, file, ext).await
+}
+
+async fn serve_plugin_style(state: &Arc<ServerState>, file: &Path, id: &str) -> Response {
+    let Some(host) = state.plugins.as_ref() else {
+        return (StatusCode::NOT_FOUND, "oj: no plugin host").into_response();
+    };
+    let hook_id = match id.split_once('?') {
+        Some((_, q)) => format!("{}?{q}", file.display()),
+        None => file.to_string_lossy().into_owned(),
+    };
+    match host.load(&hook_id).await {
+        Ok(Some(css)) => js_response(style_module(state, id, css)),
+        Ok(None) => (StatusCode::NOT_FOUND, format!("oj: no plugin loaded {id}")).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("oj: {e}")).into_response(),
+    }
 }
 
 /// A bare asset url is the file for an `<img src>` and its URL module for an

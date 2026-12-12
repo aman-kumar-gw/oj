@@ -1582,6 +1582,7 @@ fn handle_batch(
                 .send(full_reload_frame("tsconfig change", None, None));
         }
         run_watch_change(&state, &paths, &created).await;
+        crate::hmr::invalidate_runner_environments(&state, &paths, &created).await;
         invalidate_changed(&state, &paths);
         if !dispatch {
             return;

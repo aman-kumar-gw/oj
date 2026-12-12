@@ -292,22 +292,26 @@ pub(crate) async fn serve_plugin_load_fallback(
         .and_then(|e| e.to_str())
         .is_some_and(is_style_ext);
     if is_css {
-        let url = id_path.to_string();
-        let body = format!(
-            "import {{ createHotContext as __oj_hot, updateStyle as __oj_updateStyle }} from {client:?};\n\
-             import.meta.hot = __oj_hot({url:?});\n\
-             __oj_updateStyle({url:?}, {css});\n\
-             export default void 0;\n\
-             import.meta.hot.accept(() => {{}});\n",
-            css = serde_json::Value::String(source),
-            client = state.oj_paths.client,
-        );
-        return Some(js_response(body));
+        return Some(js_response(style_module(state, id_path, source)));
     }
     compile_plugin_source(state, source, id, |_| None)
         .await
         .ok()
         .map(js_response)
+}
+
+/// The module a plugin-loaded stylesheet is to the page: its css injected
+/// under `url`, replaced in place on an update.
+pub(crate) fn style_module(state: &ServerState, url: &str, css: String) -> String {
+    format!(
+        "import {{ createHotContext as __oj_hot, updateStyle as __oj_updateStyle }} from {client:?};\n\
+         import.meta.hot = __oj_hot({url:?});\n\
+         __oj_updateStyle({url:?}, {css});\n\
+         export default void 0;\n\
+         import.meta.hot.accept(() => {{}});\n",
+        css = serde_json::Value::String(css),
+        client = state.oj_paths.client,
+    )
 }
 
 pub(crate) fn is_bare_specifier(spec: &str) -> bool {
